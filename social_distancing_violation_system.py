@@ -1,6 +1,6 @@
 import scipy.spatial.distance as dst
 import matplotlib.pyplot as plt
-from common import BoundingBox
+from common import BoundingBox, COCO, CentroidTracker
 from config import Config
 import numpy as np
 import threading
@@ -15,6 +15,8 @@ else:
     logging.basicConfig(format='%(asctime)s - %(name)s - %(levelname)s - %(process)d - %(message)s',level=logging.DEBUG)
 
 USE_BBOX = False
+
+tracker = CentroidTracker(maxDisappeared=40, maxDistance=50)
 
 class Model:
     def __init__(self, weight_path, config_path, coconames_path, cuda_enabled = False) -> None:
@@ -69,24 +71,26 @@ class MainCtrl:
             color = Config.RED
         else:
             color = Config.BLACK
+
+        #bbox_roi = frame[int(bbox.ymin):int(bbox.ymax), int(bbox.xmin):int(bbox.xmax)]
+        #blurred_frame = cv2.GaussianBlur(bbox_roi, (17, 17), 30)
+
+        #frame[int(bbox.ymin): int(bbox.ymin) + bbox_roi.shape[0], int(bbox.xmin): int(bbox.xmin) + bbox_roi.shape[1]] = blurred_frame
         
         if USE_BBOX:
-            cv2.rectangle(frame, (bbox.xmin, bbox.ymin), (bbox.xmax, bbox.ymax), color, 1)
+            cv2.rectangle(frame, (bbox.xmin, bbox.ymin), (bbox.xmax, bbox.ymax), color, 1, cv2.LINE_AA)
         else:
             #START EXPERIMENTAL -------------------------
-            xcenter = (bbox.xmin + bbox.xmax) / 2
-            ycenter = (bbox.ymin + bbox.ymax) / 2
+            cv2.line(frame, (int(bbox.xmin), int(bbox.get_center_axis_y())), (int(bbox.xmax), int(bbox.get_center_axis_y())), Config.WHITE, 1, cv2.LINE_AA)
+            cv2.line(frame, (int(bbox.get_center_axis_x()), int(bbox.ymin)), (int(bbox.get_center_axis_x()), int(bbox.ymax)), Config.WHITE, 1, cv2.LINE_AA)
 
-            cv2.line(frame, (int(bbox.xmin), int(ycenter)), (int(bbox.xmax), int(ycenter)), Config.WHITE, 1, cv2.LINE_AA)
-            cv2.line(frame, (int(xcenter), int(bbox.ymin)), (int(xcenter), int(bbox.ymax)), Config.WHITE, 1, cv2.LINE_AA)
-
-            _center = (int(((bbox.xmax - bbox.xmin) / 2) + bbox.xmin), int(bbox.ymax) + 5)
-            _lenght = bbox.xmax - bbox.xmin 
+            _center = (int(bbox.get_center_axis_x()), int(bbox.ymax) - 10)
+            _length = bbox.xmax - bbox.xmin 
             _axes = (r1, r2) = (int(bbox.xmax - bbox.xmin), int(bbox.xmax - bbox.xmin) + 20)
-            _angle = -80
+            _angle = -85
             _sangle = 0
             _eangle = 360
-            cv2.ellipse(frame, (_center, _axes, _angle), color, 1)
+            cv2.ellipse(frame, (_center, _axes, _angle), color, 1, cv2.LINE_AA)
             #END EXPERIMENTAL -------------------------
 
         logging.debug("min = ({0}, {1}) max = ({2}, {3}) IsViolate = {4}".format(bbox.xmin, bbox.ymin, bbox.xmax, bbox.ymax, bbox.is_violate))
@@ -103,7 +107,7 @@ class MainCtrl:
             font_color = Config.ORANGE
             backgroud_color = Config.RED
         else:
-            text = "G".upper()
+            text = "OK".upper()
             font_color = Config.GREEN
             backgroud_color = Config.BLACK
 
@@ -134,21 +138,37 @@ class MainCtrl:
             1, 
             cv2.LINE_AA)
 
-        cv2.circle(
+        cv2.arrowedLine(
             frame, 
             (bbox_new.get_groundplane_center_point()[0], bbox_new.get_groundplane_center_point()[1]), 
-            3, 
-            Config.ORANGE, 
-            -1, 
+            (bbox_old.get_groundplane_center_point()[0], bbox_old.get_groundplane_center_point()[1]), 
+            Config.YELLOW, 
+            1, 
             cv2.LINE_AA)
 
-        cv2.circle(
-            frame, 
+        cv2.arrowedLine(
+            frame,
             (bbox_old.get_groundplane_center_point()[0], bbox_old.get_groundplane_center_point()[1]), 
-            3, 
-            Config.ORANGE, 
-            -1, 
+            (bbox_new.get_groundplane_center_point()[0], bbox_new.get_groundplane_center_point()[1]),            
+            Config.YELLOW, 
+            1, 
             cv2.LINE_AA)
+
+        #cv2.circle(
+        #    frame, 
+        #    (bbox_new.get_groundplane_center_point()[0], bbox_new.get_groundplane_center_point()[1]), 
+        #    3, 
+        #    Config.ORANGE, 
+        #    -1, 
+        #    cv2.LINE_AA)
+
+        #cv2.circle(
+        #    frame, 
+        #    (bbox_old.get_groundplane_center_point()[0], bbox_old.get_groundplane_center_point()[1]), 
+        #    3, 
+        #    Config.ORANGE, 
+        #    -1, 
+        #    cv2.LINE_AA)
 
     def draw_current_frame_legend(self, frame, bbox_list: BoundingBox):
 
@@ -211,6 +231,34 @@ class MainCtrl:
         if event == cv2.EVENT_RBUTTONDOWN:
             self.selected_coordinate.clear()
 
+            window_names = ["Bird Eye View", "Bird Eye View Vertical", "Bird Eye View Inversed"]
+            for j, win_name in enumerate(window_names):
+                cv2.destroyWindow(win_name)
+
+    def draw_bird_eye_view(self, frame, coordinate):
+        # width = 700
+        # height = 400
+        (height, width) = frame.shape[:2]
+
+        input_roi = np.float32([coordinate])
+        output_roi = np.float32([[0,0], [width, 0], [width, height], [0, height]])
+
+        matrix = cv2.getPerspectiveTransform(input_roi, output_roi)
+        matrix_inv = cv2.getPerspectiveTransform(output_roi, input_roi)
+        # matrix_inv = cv2.getPerspectiveTransform(input_roi, output_roi)
+        
+        # frame = frame[450:(450+height), 0:width]
+
+        transformed_frame = cv2.warpPerspective(frame, matrix, (width, height), cv2.INTER_LINEAR)
+
+        transformed_frame_vertical = cv2.warpPerspective(frame, matrix, (height, width), cv2.INTER_LINEAR)
+        transformed_frame_inv = cv2.warpPerspective(transformed_frame, matrix_inv, (width, height), cv2.INTER_LINEAR) # Inverse transformation
+
+        cv2.imshow("Bird Eye View", transformed_frame)
+
+        cv2.imshow('Bird Eye View Vertical', transformed_frame_vertical)
+        cv2.imshow('Bird Eye View Inversed', transformed_frame_inv)
+
     def get_current_fps(self):
         current_frame_time = time.perf_counter()
         fps = 1 / (current_frame_time - self.start_frame_time)
@@ -248,6 +296,8 @@ class MainCtrl:
 
             if len(self.selected_coordinate) >= 4:
                 self.frame_copy = frame.copy()
+                if len(self.selected_coordinate) == 4:
+                    self.draw_bird_eye_view(frame, self.selected_coordinate)
                 frame = self.get_roi_frame(frame, self.selected_coordinate)
 
             # TBD
@@ -283,7 +333,7 @@ class MainCtrl:
                     object_class_num = np.argmax(score_list)
                     object_confidence = score_list[object_class_num]
 
-                    if object_class_num != 0x00:
+                    if object_class_num != COCO.PERSON: 
                         continue
 
                     if object_confidence > Config.MIN_CONFIDENCE:
@@ -302,7 +352,7 @@ class MainCtrl:
                              clustered_object_bounding_box_minimum_axis_y, 
                              clustered_object_bounding_box_width, 
                              clustered_object_bounding_box_height])
-
+                        
                         confidence_list.append(float(object_confidence))
 
             """
@@ -317,8 +367,7 @@ class MainCtrl:
                 if i in nms_index_list:
                     x, y, width, height = clustered_bounding_box
                     bounding_box_new = BoundingBox(x, y, width, height, BoundingBox.NON_VIOLATE)
-
-                    current_frame_detected_object_0x00_bounding_box_list.append(bounding_box_new)
+                    current_frame_detected_object_0x00_bounding_box_list.append(bounding_box_new)                    
 
                     for j, bounding_box_old in enumerate(post_frame_detected_object_0x00_bounding_box_list):
 
@@ -334,7 +383,7 @@ class MainCtrl:
                             self.draw_pairwise_bbox_distance_line(frame, bounding_box_new, bounding_box_old)
                             break
                     post_frame_detected_object_0x00_bounding_box_list.append(bounding_box_new)
-
+ 
             for i, bounding_box in enumerate(current_frame_detected_object_0x00_bounding_box_list):
                 self.draw_object_type_confidence(frame, bounding_box, confidence_list[i])
                 self.draw_object_bounding_box(frame, bounding_box)
@@ -347,7 +396,6 @@ class MainCtrl:
 
             if len(self.selected_coordinate) >= 4:
                 frame = self.draw_roi_frame(frame, self.selected_coordinate)
-
             
             cv2.namedWindow(self.window_text, cv2.WINDOW_NORMAL)
             cv2.imshow(self.window_text, frame)

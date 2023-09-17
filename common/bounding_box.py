@@ -1,3 +1,6 @@
+class COCO:
+    PERSON = 0x00
+
 class BoundingBox:
     """
         (x, y)
