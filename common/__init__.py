@@ -1,2 +1,2 @@
 from .bounding_box import BoundingBox, COCO
-from .centroidtracker import CentroidTracker
+from .bird_eye_view import BirdEyeView

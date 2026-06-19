@@ -1,22 +1,22 @@
+﻿from config import Config
 import scipy.spatial.distance as dst
 import matplotlib.pyplot as plt
-from common import BoundingBox, COCO, CentroidTracker
-from config import Config
 import numpy as np
 import threading
 import logging
 import time
 import cv2
 import os
+from deep_sort_realtime.deepsort_tracker import DeepSort
+from common import BoundingBox, COCO, BirdEyeView
 
 if Config.LOGGING:
     logging.basicConfig(filename=Config.LOG_PATH, level=logging.DEBUG, format='%(asctime)s - %(name)s - %(levelname)s - %(process)d - %(message)s', filemode="a")
 else:
     logging.basicConfig(format='%(asctime)s - %(name)s - %(levelname)s - %(process)d - %(message)s',level=logging.DEBUG)
 
-USE_BBOX = False
-
-tracker = CentroidTracker(maxDisappeared=40, maxDistance=50)
+BLUR_ENABLED = False
+tracker = DeepSort(max_age=30, n_init=3, nms_max_overlap=1.0, max_iou_distance=0.7)
 
 class Model:
     def __init__(self, weight_path, config_path, coconames_path, cuda_enabled = False) -> None:
@@ -60,6 +60,14 @@ class Model:
 class MainCtrl:
     def __init__(self) -> None:
         logging.info(f"Loading video source")
+
+        #Experimental start================
+        # url   = "https://youtu.be/osaJ2oaOiV8?t=7"
+        # video = pafy.new(url)
+        # best  = video.getbest(preftype="webm")
+        # self.video =  cv2.VideoCapture(best.url)
+        #Experimental end================
+
         self.video = cv2.VideoCapture(os.path.join(os.getcwd(), Config.FOLDERNAME, Config.VIDEONAME))
         self.model = Model(Config.WEIGHT_ABS_PATH, Config.CFG_ABS_PATH, Config.LABELS_ABS_PATH, cuda_enabled=False)
         self.start_frame_time = 0
@@ -72,34 +80,52 @@ class MainCtrl:
         else:
             color = Config.BLACK
 
-        #bbox_roi = frame[int(bbox.ymin):int(bbox.ymax), int(bbox.xmin):int(bbox.xmax)]
-        #blurred_frame = cv2.GaussianBlur(bbox_roi, (17, 17), 30)
+        # BBOX blurring ---- start
+        if BLUR_ENABLED:
+            frame_h, frame_w = frame.shape[:2]
+            xmin = max(0, int(bbox.xmin))
+            ymin = max(0, int(bbox.ymin))
+            xmax = min(frame_w, int(bbox.xmax))
+            ymax = min(frame_h, int(bbox.ymax))
 
-        #frame[int(bbox.ymin): int(bbox.ymin) + bbox_roi.shape[0], int(bbox.xmin): int(bbox.xmin) + bbox_roi.shape[1]] = blurred_frame
+            # Skip invalid bounding box
+            if xmin >= xmax or ymin >= ymax:
+                return
+
+            bbox_roi = frame[ymin:ymax, xmin:xmax]
+
+            # Skip empty ROI
+            if bbox_roi is None or bbox_roi.size == 0:
+                return
+
+            blurred_frame = cv2.GaussianBlur(bbox_roi, (17, 17), 30)
+            frame[ymin:ymax, xmin:xmax] = blurred_frame
+        # BBOX blurring ---- end
         
-        if USE_BBOX:
-            cv2.rectangle(frame, (bbox.xmin, bbox.ymin), (bbox.xmax, bbox.ymax), color, 1, cv2.LINE_AA)
-        else:
-            #START EXPERIMENTAL -------------------------
-            cv2.line(frame, (int(bbox.xmin), int(bbox.get_center_axis_y())), (int(bbox.xmax), int(bbox.get_center_axis_y())), Config.WHITE, 1, cv2.LINE_AA)
-            cv2.line(frame, (int(bbox.get_center_axis_x()), int(bbox.ymin)), (int(bbox.get_center_axis_x()), int(bbox.ymax)), Config.WHITE, 1, cv2.LINE_AA)
-
-            _center = (int(bbox.get_center_axis_x()), int(bbox.ymax) - 10)
-            _length = bbox.xmax - bbox.xmin 
-            _axes = (r1, r2) = (int(bbox.xmax - bbox.xmin), int(bbox.xmax - bbox.xmin) + 20)
-            _angle = -85
-            _sangle = 0
-            _eangle = 360
-            cv2.ellipse(frame, (_center, _axes, _angle), color, 1, cv2.LINE_AA)
-            #END EXPERIMENTAL -------------------------
+        cv2.rectangle(frame, (bbox.xmin, bbox.ymin), (bbox.xmax, bbox.ymax), color, 1, cv2.LINE_AA)
 
         logging.debug("min = ({0}, {1}) max = ({2}, {3}) IsViolate = {4}".format(bbox.xmin, bbox.ymin, bbox.xmax, bbox.ymax, bbox.is_violate))
 
+
+
     def draw_object_type_confidence(self, frame, bbox: BoundingBox, percentage):
-        PERCENTAGE_TEXT = "person {}%".format(int(percentage*100))
+        # PERCENTAGE_TEXT = "ID{} person {}%".format(bbox.tracked_id, int(percentage*100))
+        # label_size, _ = cv2.getTextSize(PERCENTAGE_TEXT, cv2.FONT_HERSHEY_DUPLEX, 0.3, 1)
+        # ylabel = max(bbox.ymin - 10, label_size[1])
+        # cv2.putText(frame, PERCENTAGE_TEXT, (bbox.xmin - 10, ylabel - label_size[1]), cv2.FONT_HERSHEY_DUPLEX, 0.3, Config.BLUE, 1, cv2.LINE_AA)
+
+        PERCENTAGE_TEXT = "{} {}%".format("person", int(percentage*100))
+        ID_TEXT = "ID{}".format(bbox.tracked_id)
+        
+        # Draw person % at the top-left
         label_size, _ = cv2.getTextSize(PERCENTAGE_TEXT, cv2.FONT_HERSHEY_DUPLEX, 0.3, 1)
-        ylabel = max(bbox.ymin - 10, label_size[1])
-        cv2.putText(frame, PERCENTAGE_TEXT, (bbox.xmin - 10, ylabel - label_size[1]), cv2.FONT_HERSHEY_DUPLEX, 0.3, Config.BLUE, 1, cv2.LINE_AA)
+        ylabeltop = max(bbox.ymin - 5, label_size[1])
+        cv2.putText(frame, PERCENTAGE_TEXT, (bbox.xmin, ylabeltop), cv2.FONT_HERSHEY_DUPLEX, 0.3, Config.BLUE, 1, cv2.LINE_AA)
+        
+        # Draw ID at the bottom-left
+        xbottom = bbox.xmin + 5
+        ybottom = bbox.ymax - 5
+        cv2.putText(frame, ID_TEXT, (xbottom, ybottom), cv2.FONT_HERSHEY_DUPLEX, 0.3, Config.WHITE, 1, cv2.LINE_AA)
 
     def draw_object_violation_status(self, frame, bbox: BoundingBox):
         if bbox.is_violate == BoundingBox.VIOLATE:
@@ -110,23 +136,24 @@ class MainCtrl:
             text = "OK".upper()
             font_color = Config.GREEN
             backgroud_color = Config.BLACK
-
+        
         label_size, base_line = cv2.getTextSize(text, cv2.FONT_HERSHEY_DUPLEX, 0.3, 1)
-        ylabel = max(bbox.ymin, label_size[1])
+        padding = 2
+
         cv2.rectangle(
-            frame, 
-            (bbox.xmin, ylabel - label_size[1]), 
-            (bbox.xmin + label_size[0], bbox.ymin + base_line), 
+            frame,
+            (bbox.xmin, bbox.ymin),
+            (bbox.xmin + label_size[0] + padding * 2, bbox.ymin + label_size[1] + base_line + padding),
             backgroud_color, cv2.FILLED)
 
         cv2.putText(
-            frame, 
-            text, 
-            (bbox.xmin, bbox.ymin), 
-            cv2.FONT_HERSHEY_DUPLEX, 
-            0.3, 
-            font_color, 
-            1, 
+            frame,
+            text,
+            (bbox.xmin + padding, bbox.ymin + label_size[1]),
+            cv2.FONT_HERSHEY_DUPLEX,
+            0.3,
+            font_color,
+            1,
             cv2.LINE_AA)
 
     def draw_pairwise_bbox_distance_line(self, frame, bbox_new: BoundingBox, bbox_old: BoundingBox):
@@ -153,22 +180,6 @@ class MainCtrl:
             Config.YELLOW, 
             1, 
             cv2.LINE_AA)
-
-        #cv2.circle(
-        #    frame, 
-        #    (bbox_new.get_groundplane_center_point()[0], bbox_new.get_groundplane_center_point()[1]), 
-        #    3, 
-        #    Config.ORANGE, 
-        #    -1, 
-        #    cv2.LINE_AA)
-
-        #cv2.circle(
-        #    frame, 
-        #    (bbox_old.get_groundplane_center_point()[0], bbox_old.get_groundplane_center_point()[1]), 
-        #    3, 
-        #    Config.ORANGE, 
-        #    -1, 
-        #    cv2.LINE_AA)
 
     def draw_current_frame_legend(self, frame, bbox_list: BoundingBox):
 
@@ -235,81 +246,36 @@ class MainCtrl:
             for j, win_name in enumerate(window_names):
                 cv2.destroyWindow(win_name)
 
-    def draw_bird_eye_view(self, frame, coordinate):
-        # width = 700
-        # height = 400
-        (height, width) = frame.shape[:2]
-
-        input_roi = np.float32([coordinate])
-        output_roi = np.float32([[0,0], [width, 0], [width, height], [0, height]])
-
-        matrix = cv2.getPerspectiveTransform(input_roi, output_roi)
-        matrix_inv = cv2.getPerspectiveTransform(output_roi, input_roi)
-        # matrix_inv = cv2.getPerspectiveTransform(input_roi, output_roi)
-        
-        # frame = frame[450:(450+height), 0:width]
-
-        transformed_frame = cv2.warpPerspective(frame, matrix, (width, height), cv2.INTER_LINEAR)
-
-        transformed_frame_vertical = cv2.warpPerspective(frame, matrix, (height, width), cv2.INTER_LINEAR)
-        transformed_frame_inv = cv2.warpPerspective(transformed_frame, matrix_inv, (width, height), cv2.INTER_LINEAR) # Inverse transformation
-
-        cv2.imshow("Bird Eye View", transformed_frame)
-
-        cv2.imshow('Bird Eye View Vertical', transformed_frame_vertical)
-        cv2.imshow('Bird Eye View Inversed', transformed_frame_inv)
-
     def get_current_fps(self):
         current_frame_time = time.perf_counter()
         fps = 1 / (current_frame_time - self.start_frame_time)
         self.start_frame_time = current_frame_time
         return int(fps)
 
-    def init_chart_image(self, bbox_list: BoundingBox):
-        high_count = 0
-        low_count = 0
-        for i, bbox in enumerate(bbox_list):
-            if bbox.is_violate == BoundingBox.VIOLATE:
-                high_count += 1
-            else:
-                low_count += 1
-
-        _, ax = plt.subplots(figsize=(4,4))
-        ax.pie([high_count, low_count], labels = ["High risk: {0}".format(high_count), "Low risk: {0}".format(low_count)], colors=[Config.RED_DB, Config.GREEN_DB])
-        ax.legend()
-        plt.savefig(Config.DASHBOARD_PATH, transparent=True, dpi=700)
-        plt.close()
-
-    def show_dashboard(self, bbox_list: BoundingBox):
-        self.init_chart_image(bbox_list)
-        dashboard = cv2.imread(Config.DASHBOARD_PATH)
-        cv2.namedWindow("SODV Dashboard", cv2.WINDOW_NORMAL)
-        cv2.imshow("SODV Dashboard", dashboard)
-
     def main(self):
+        bev = None
         while (self.video.isOpened()):
             b_frame_exist, frame = self.video.read()
 
-            if len(self.selected_coordinate) < 4:
-                self.coordinate_frame = frame
-                cv2.setMouseCallback(self.window_text, self.window_mouse_click_event)
+            # if len(self.selected_coordinate) < 4:
+            #     self.coordinate_frame = frame
+            #     cv2.setMouseCallback(self.window_text, self.window_mouse_click_event)
 
+            # if len(self.selected_coordinate) >= 4:
+            #     self.frame_copy = frame.copy()
+            #     if len(self.selected_coordinate) == 4:
+            #         self.draw_bird_eye_view(frame, self.selected_coordinate)
+            #     frame = self.get_roi_frame(frame, self.selected_coordinate)
+            
+            cv2.setMouseCallback(self.window_text, self.window_mouse_click_event)
             if len(self.selected_coordinate) >= 4:
                 self.frame_copy = frame.copy()
-                if len(self.selected_coordinate) == 4:
-                    self.draw_bird_eye_view(frame, self.selected_coordinate)
-                frame = self.get_roi_frame(frame, self.selected_coordinate)
+                if bev is None:
+                    bev = BirdEyeView(self.selected_coordinate)
+                # frame = self.get_roi_frame(frame, self.selected_coordinate)
 
-            # TBD
-            if Config.THREAD:
-                try:
-                    self.thread_1 = threading.Thread(target=self.video.read)
-                    self.thread_1.daemon = True
-                    self.thread_1.start()
-                except RuntimeError as err:
-                    logging.error(err)
-            else:
-                pass
+            if len(self.selected_coordinate) < 4:
+                self.coordinate_frame = frame
 
             if b_frame_exist:
                 '''
@@ -358,44 +324,79 @@ class MainCtrl:
             """
              Apply non-max suppression (NMS) for the clustered detected object class bbox
             """
-            current_frame_detected_object_0x00_bounding_box_list = list()
-            post_frame_detected_object_0x00_bounding_box_list = list()
+            active_detected_bounding_box_list = list()
+            processed_detected_bounding_box_list = list()
             nms_index_list = cv2.dnn.NMSBoxes(clustered_bounding_box_list, confidence_list, Config.MIN_CONFIDENCE, Config.NMS_THRESHOLD)
-
+            nms_index_list = set([i[0] for i in nms_index_list])
+            deepsort_detections = []
             for i, clustered_bounding_box in enumerate(clustered_bounding_box_list):
-
+                
                 if i in nms_index_list:
-                    x, y, width, height = clustered_bounding_box
-                    bounding_box_new = BoundingBox(x, y, width, height, BoundingBox.NON_VIOLATE)
-                    current_frame_detected_object_0x00_bounding_box_list.append(bounding_box_new)                    
+                    x, y, width, height = clustered_bounding_box                    
+                    # --- STEP 2: REFORMAT FOR DEEPSORT INPUT REQUIREMENT ---
+                    deepsort_detections.append(([x, y, width, height], confidence_list[i], object_class_num))
 
-                    for j, bounding_box_old in enumerate(post_frame_detected_object_0x00_bounding_box_list):
+            # --- STEP 3: UPDATE DEEPSORT ENGINE ---
+            # Global 'tracker' processes raw pixel updates for re-identification signatures
+            tracks = tracker.update_tracks(deepsort_detections, frame=frame)
 
-                        bounding_box_new_ground_plane_center_point = bounding_box_new.get_groundplane_center_point()
-                        bounding_box_old_ground_plane_center_point = bounding_box_old.get_groundplane_center_point()
+            # --- STEP 3: PARSE VALID DEEPSORT TRACKS ---
+            tracks_confidence_list = list()
+            for track in tracks:
+                # Skip tracks that haven't been seen enough frames to confirm stability
+                if not track.is_confirmed():
+                    continue
+                
+                track_id = track.track_id
+                class_label = track.get_det_class()
+                track_confidence = track.det_conf
+                
+                # Get bounding box coordinates in format [xmin, ymin, xmax, ymax]
+                ltrb = track.to_ltrb()
+                x1, y1, x2, y2 = map(int, ltrb)
 
-                        if dst.euclidean(
-                            list([bounding_box_new_ground_plane_center_point[0], bounding_box_new_ground_plane_center_point[1]]),
-                            list([bounding_box_old_ground_plane_center_point[0], bounding_box_old_ground_plane_center_point[1]])) <= Config.DISTANCE:
+                
+                bounding_box_new = BoundingBox(x1, y1, (x2-x1), (y2-y1), BoundingBox.NON_VIOLATE, tracked_id = track_id, label = class_label)
+                active_detected_bounding_box_list.append(bounding_box_new)
+                tracks_confidence_list.append(track_confidence)             
 
-                            bounding_box_new.is_violate = BoundingBox.VIOLATE
-                            bounding_box_old.is_violate = BoundingBox.VIOLATE
-                            self.draw_pairwise_bbox_distance_line(frame, bounding_box_new, bounding_box_old)
-                            break
-                    post_frame_detected_object_0x00_bounding_box_list.append(bounding_box_new)
- 
-            for i, bounding_box in enumerate(current_frame_detected_object_0x00_bounding_box_list):
-                self.draw_object_type_confidence(frame, bounding_box, confidence_list[i])
+                for j, bounding_box_old in enumerate(processed_detected_bounding_box_list):
+
+                    bounding_box_new_ground_plane_center_point = bounding_box_new.get_groundplane_center_point()
+                    bounding_box_old_ground_plane_center_point = bounding_box_old.get_groundplane_center_point()
+
+                    if dst.euclidean(
+                        list([bounding_box_new_ground_plane_center_point[0], bounding_box_new_ground_plane_center_point[1]]),
+                        list([bounding_box_old_ground_plane_center_point[0], bounding_box_old_ground_plane_center_point[1]])) <= Config.DISTANCE:
+
+                        bounding_box_new.is_violate = BoundingBox.VIOLATE
+                        bounding_box_old.is_violate = BoundingBox.VIOLATE
+                        self.draw_pairwise_bbox_distance_line(frame, bounding_box_new, bounding_box_old)
+                        break
+                processed_detected_bounding_box_list.append(bounding_box_new)
+
+                # self.draw_object_bounding_box(frame, BoundingBox(x1, y1, (x2-x1), (y2-y1), BoundingBox.NON_VIOLATE))
+
+
+                
+            for i, bounding_box in enumerate(active_detected_bounding_box_list):
+                print(bounding_box.tracked_id, tracks_confidence_list[i])
+
+                if tracks_confidence_list[i] == None:
+                    continue
+                    
                 self.draw_object_bounding_box(frame, bounding_box)
+                self.draw_object_type_confidence(frame, bounding_box, tracks_confidence_list[i]) #*confidence_list[i]
                 self.draw_object_violation_status(frame, bounding_box)
             
-            if Config.DASHBOARD_FLAG:
-                self.show_dashboard(current_frame_detected_object_0x00_bounding_box_list)
+            if bev is not None and len(self.selected_coordinate) >= 4:
+                bev_frame = bev.draw_birdeyeview(active_detected_bounding_box_list, self.frame_copy)
+                cv2.imshow("Bird Eye View", bev_frame)
 
-            self.draw_current_frame_legend(frame, current_frame_detected_object_0x00_bounding_box_list)
+            # if bev is not None and len(self.selected_coordinate) >= 4:
+            #     frame = self.draw_roi_frame(frame, self.selected_coordinate)
 
-            if len(self.selected_coordinate) >= 4:
-                frame = self.draw_roi_frame(frame, self.selected_coordinate)
+            self.draw_current_frame_legend(frame, active_detected_bounding_box_list)
             
             cv2.namedWindow(self.window_text, cv2.WINDOW_NORMAL)
             cv2.imshow(self.window_text, frame)

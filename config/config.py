@@ -17,6 +17,7 @@ class LoadDataFromJson:
 
 class LoadDataFromIni:
     ini_path = os.path.join(os.getcwd(), 'config', 'config.ini')
+    print(ini_path)
     with open (ini_path, 'r') as fileIn:
         config = CfgParser()
         config.read(ini_path)
@@ -80,7 +81,7 @@ class Attributes:
         NMS_THRESHOLD: float    = conf.attributes['NMS_THRESHOLD']
         MIN_CONFIDENCE: float   = conf.attributes['MIN_CONFIDENCE']
         DASHBOARD_FLAG: bool    = conf.attributes['DASHBOARD_FLAG']
-        LOGGING: bool           = conf.attributes['LOGGING']
+        LOGGING: bool           = True #conf.attributes['LOGGING']
         WIDTH: int              = conf.attributes['WIDTH']
         HEIGHT: int             = conf.attributes['HEIGHT']
         DISTANCE: float         = conf.attributes['DISTANCE']
@@ -130,4 +131,5 @@ class Config(Path, Attributes, Colors):
         super().__init__()
 
 if __name__ == "__main__":
-    print(Attributes.CAMERA_FLAG)
+    pass
+    # print(Attributes.CAMERA_FLAG)
