@@ -10,11 +10,6 @@ import os
 from deep_sort_realtime.deepsort_tracker import DeepSort
 from common import BoundingBox, COCO, BirdEyeView
 
-if Config.LOGGING:
-    logging.basicConfig(filename=Config.LOG_PATH, level=logging.DEBUG, format='%(asctime)s - %(name)s - %(levelname)s - %(process)d - %(message)s', filemode="a")
-else:
-    logging.basicConfig(format='%(asctime)s - %(name)s - %(levelname)s - %(process)d - %(message)s',level=logging.DEBUG)
-
 BLUR_ENABLED = False
 tracker = DeepSort(max_age=30, n_init=3, nms_max_overlap=1.0, max_iou_distance=0.7)
 
@@ -223,7 +218,6 @@ class MainCtrl:
         return masked_frame
     
     def draw_roi_frame(self, frame, coordinate: list[tuple]):
-        # frame_overlay = frame.copy()
         frame_overlay = self.frame_copy
         polygon = np.array([coordinate], dtype=np.int32)
         cv2.fillPoly(frame_overlay, polygon, (0, 255, 255))
@@ -251,6 +245,10 @@ class MainCtrl:
         fps = 1 / (current_frame_time - self.start_frame_time)
         self.start_frame_time = current_frame_time
         return int(fps)
+    
+    @property
+    def bev_coordinate_fulfilled(self):
+        return (len(self.selected_coordinate) >= 4)
 
     def main(self):
         bev = None
@@ -266,9 +264,19 @@ class MainCtrl:
             #     if len(self.selected_coordinate) == 4:
             #         self.draw_bird_eye_view(frame, self.selected_coordinate)
             #     frame = self.get_roi_frame(frame, self.selected_coordinate)
-            
+
+            # h, w = frame.shape[:2]
+
+            # self.selected_coordinate = [
+            #     (int(0.2*w), int(0.6*h)),   # top-left
+            #     (int(0.8*w), int(0.6*h)),   # top-right
+            #     (int(0.95*w), int(0.95*h)), # bottom-right
+            #     (int(0.05*w), int(0.95*h))   # bottom-left
+            # ]
+
             cv2.setMouseCallback(self.window_text, self.window_mouse_click_event)
-            if len(self.selected_coordinate) >= 4:
+            if self.bev_coordinate_fulfilled:
+                print(self.selected_coordinate)
                 self.frame_copy = frame.copy()
                 if bev is None:
                     bev = BirdEyeView(self.selected_coordinate)
@@ -354,7 +362,6 @@ class MainCtrl:
                 # Get bounding box coordinates in format [xmin, ymin, xmax, ymax]
                 ltrb = track.to_ltrb()
                 x1, y1, x2, y2 = map(int, ltrb)
-
                 
                 bounding_box_new = BoundingBox(x1, y1, (x2-x1), (y2-y1), BoundingBox.NON_VIOLATE, tracked_id = track_id, label = class_label)
                 active_detected_bounding_box_list.append(bounding_box_new)
@@ -375,10 +382,6 @@ class MainCtrl:
                         break
                 processed_detected_bounding_box_list.append(bounding_box_new)
 
-                # self.draw_object_bounding_box(frame, BoundingBox(x1, y1, (x2-x1), (y2-y1), BoundingBox.NON_VIOLATE))
-
-
-                
             for i, bounding_box in enumerate(active_detected_bounding_box_list):
                 print(bounding_box.tracked_id, tracks_confidence_list[i])
 
@@ -389,7 +392,7 @@ class MainCtrl:
                 self.draw_object_type_confidence(frame, bounding_box, tracks_confidence_list[i]) #*confidence_list[i]
                 self.draw_object_violation_status(frame, bounding_box)
             
-            if bev is not None and len(self.selected_coordinate) >= 4:
+            if bev is not None and self.bev_coordinate_fulfilled:
                 bev_frame = bev.draw_birdeyeview(active_detected_bounding_box_list, self.frame_copy)
                 cv2.imshow("Bird Eye View", bev_frame)
 

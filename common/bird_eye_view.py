@@ -2,7 +2,7 @@ import numpy as np
 import cv2
 
 class BirdEyeView:
-    def __init__(self, input_roi_point, bev_size=(500, 800)):
+    def __init__(self, input_roi_point, bev_size=(500, 900)): #(w,h)
         """
         img_points: 4 points on ground plane in image
         bev_size: (width, height)
